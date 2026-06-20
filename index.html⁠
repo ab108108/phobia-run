@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Phobia Run: ASMR Antidote (Fixed Pro)</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #020208;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            user-select: none;
+            touch-action: none;
+        }
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 1;
+        }
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            padding: 25px;
+            box-sizing: border-box;
+            z-index: 10;
+            pointer-events: none;
+        }
+        .score-text {
+            color: #00ffff;
+            font-size: 26px;
+            font-weight: bold;
+            text-shadow: 0 0 10px #00ffff, 0 0 20px #00ffff;
+            letter-spacing: 1px;
+        }
+        #game-over-screen {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(12, 8, 28, 0.95);
+            border: 2px solid #ff0055;
+            box-shadow: 0 0 30px #ff0055;
+            padding: 35px;
+            text-align: center;
+            border-radius: 18px;
+            display: none;
+            color: white;
+            z-index: 20;
+            width: 290px;
+            box-sizing: border-box;
+        }
+        #game-over-screen h1 {
+            color: #ff0055;
+            margin: 0 0 10px 0;
+            text-shadow: 0 0 15px #ff0055;
+            font-size: 32px;
+            letter-spacing: 2px;
+        }
+        .btn {
+            background: linear-gradient(90deg, #00ffff, #00aaff);
+            color: #020208;
+            border: none;
+            padding: 14px 35px;
+            font-size: 18px;
+            font-weight: bold;
+            border-radius: 25px;
+            cursor: pointer;
+            pointer-events: auto;
+            box-shadow: 0 0 20px #00ffff;
+            margin-top: 20px;
+            transition: 0.2s;
+        }
+        .btn:hover {
+            transform: scale(1.05);
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="canvas-container"></div>
+    <div id="ui-layer">
+        <div class="score-text" id="score-display">SCORE: 0</div>
+    </div>
+
+    <div id="game-over-screen">
+        <h1>CRASHED</h1>
+        <p style="color: #66ccff; font-style: italic; margin: 5px 0;">"Breathe. Try again."</p>
+        <p id="final-score" style="font-size: 22px; margin: 20px 0; font-weight: bold;"></p>
+        <button class="btn" onclick="resetGame()">PLAY AGAIN</button>
+    </div>
+
+    <script>
+        let scene, camera, renderer, player, tunnelGroup;
+        let obstacles = [];
+        let score = 0;
+        let isGameOver = false;
+        let playerAngle = 0;
+        
+        const tunnelRadius = 5;
+        let speed = 0.22; // Start speed kept perfectly balanced
+        const playerZ = -6; // Fixed plane for the player mesh
+
+        // Synth Sound Engine (Web Audio)
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        function playSound(type) {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            let osc = audioCtx.createOscillator();
+            let gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            
+            if (type === 'pop') {
+                osc.frequency.setValueAtTime(350, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(1100, audioCtx.currentTime + 0.06);
+                gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+                gain.gain.linearRampToValueAtTime(0.01, audioCtx.currentTime + 0.06);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.06);
+            } else {
+                osc.frequency.setValueAtTime(180, audioCtx.currentTime);
+                osc.frequency.linearRampToValueAtTime(30, audioCtx.currentTime + 0.5);
+                gain.gain.setValueAtTime(0.4, audioCtx.currentTime);
+                gain.gain.linearRampToValueAtTime(0.01, audioCtx.currentTime + 0.5);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.5);
+            }
+        }
+
+        function init() {
+            const container = document.getElementById('canvas-container');
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x020208);
+            scene.fog = new THREE.FogExp2(0x020208, 0.025);
+
+            // Adjusted Camera FOV for proper visibility depth looking forward
+            camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 120);
+            camera.position.set(0, 0, -1); // Placed safely behind player plane
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            container.appendChild(renderer.domElement);
+
+            // Lighting setup to fix black void bug
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambientLight);
+            const dirLight = new THREE.DirectionalLight(0x00ffff, 0.8);
+            dirLight.position.set(0, 5, 5);
+            scene.add(dirLight);
+
+            // --- NEON INFINITE TUNNEL STRUCTURE ---
+            tunnelGroup = new THREE.Group();
+            for (let i = 0; i < 30; i++) {
+                let ringGeo = new THREE.TorusGeometry(tunnelRadius, 0.04, 8, 32);
+                let ringMat = new THREE.MeshBasicMaterial({ color: 0x113377 });
+                let ring = new THREE.Mesh(ringGeo, ringMat);
+                ring.position.z = -(i * 4);
+                tunnelGroup.add(ring);
+            }
+            scene.add(tunnelGroup);
+
+            // --- FULLY FIXED 3D PLAYER SHIP MESH ---
+            player = new THREE.Group();
+            
+            // Ship Body Core (Cone shape facing forward)
+            const bodyGeo = new THREE.ConeGeometry(0.25, 0.6, 4);
+            bodyGeo.rotateX(Math.PI / 2);
+            const bodyMat = new THREE.MeshBasicMaterial({ color: 0x00ffff });
+            const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
+            player.add(bodyMesh);
+
+            // Wing Bars (Box shape across the ship)
+            const wingGeo = new THREE.BoxGeometry(0.7, 0.04, 0.2);
+            const wingMat = new THREE.MeshBasicMaterial({ color: 0x00aaff });
+            const wingMesh = new THREE.Mesh(wingGeo, wingMat);
+            wingMesh.position.set(0, -0.08, 0);
+            player.add(wingMesh);
+
+            scene.add(player);
+
+            spawnObstacles();
+
+            // Input handlers
+            window.addEventListener('resize', onWindowResize);
+            document.addEventListener('keydown', handleKeyboard);
+            document.addEventListener('touchstart', handleTouchStart, { passive: false });
+            document.addEventListener('touchmove', handleTouchMove, { passive: false });
+
+            animate();
+        }
+
+        function spawnObstacles() {
+            obstacles.forEach(obs => scene.remove(obs));
+            obstacles = [];
+
+            // Balanced spawn spacing so items don't hit immediately
+            for (let i = 0; i < 8; i++) {
+                const obsGeo = new THREE.BoxGeometry(0.9, 0.7, 0.9);
+                const obsMat = new THREE.MeshStandardMaterial({ 
+                    color: 0xff0055, 
+                    roughness: 0.2,
+                    metalness: 0.5
+                });
+                const obs = new THREE.Mesh(obsGeo, obsMat);
+
+                let angle = Math.random() * Math.PI * 2;
+                obs.position.x = Math.sin(angle) * (tunnelRadius - 0.4);
+                obs.position.y = Math.cos(angle) * (tunnelRadius - 0.4);
+                obs.position.z = -35 - (i * 12); // Pushed far down the depth
+
+                scene.add(obs);
+                obstacles.push(obs);
+            }
+        }
+
+        function handleKeyboard(e) {
+            if (isGameOver) return;
+            if (e.key === 'ArrowLeft' || e.key === 'a') playerAngle -= 0.18;
+            if (e.key === 'ArrowRight' || e.key === 'd') playerAngle += 0.18;
+        }
+
+        let touchStartX = 0;
+        function handleTouchStart(e) { touchStartX = e.touches[0].clientX; }
+        function handleTouchMove(e) {
+            if (isGameOver) return;
+            e.preventDefault();
+            let touchX = e.touches[0].clientX;
+            let diff = touchX - touchStartX;
+            playerAngle += diff * 0.007; // Smooth mobile mapping
+            touchStartX = touchX;
+        }
+
+        function animate() {
+            if (isGameOver) return;
+            requestAnimationFrame(animate);
+
+            // Compute player wall attachment based on active controls angle
+            player.position.x = Math.sin(playerAngle) * (tunnelRadius - 0.5);
+            player.position.y = Math.cos(playerAngle) * (tunnelRadius - 0.5);
+            player.position.z = playerZ;
+            player.rotation.z = -playerAngle; // Align orientation with rotation loop
+
+            // Move tunnel rings backward for visual depth warp velocity
+            tunnelGroup.children.forEach(ring => {
+                ring.position.z += speed;
+                if (ring.position.z > 0) {
+                    ring.position.z = -116;
+                }
+            });
+
+            // Process blocks coordinates moving toward player plane
+            obstacles.forEach(obs => {
+                obs.position.z += speed;
+                obs.rotation.x += 0.01;
+                obs.rotation.y += 0.01;
+
+                // Accurate check when block is passing active player zone
+                if (obs.position.z >= (playerZ - 0.5) && obs.position.z <= (playerZ + 0.5)) {
+                    let normP = (playerAngle % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+                    let obsAngle = Math.atan2(obs.position.x, obs.position.y);
+                    let normO = (obsAngle % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+
+                    let diff = Math.abs(normP - normO);
+                    if (diff > Math.PI) diff = (Math.PI * 2) - diff;
+
+                    // Perfect hitbox tolerance adjustment window
+                    if (diff < 0.45) {
+                        // Successful Smash hit
+                        obs.position.z = -110;
+                        let angle = Math.random() * Math.PI * 2;
+                        obs.position.x = Math.sin(angle) * (tunnelRadius - 0.4);
+                        obs.position.y = Math.cos(angle) * (tunnelRadius - 0.4);
+                        
+                        score += 10;
+                        document.getElementById('score-display').innerText = "SCORE: " + score;
+                        playSound('pop');
+                        speed += 0.004; // Mild progressive scaling challenge
+                    } else if (obs.position.z > (playerZ + 0.2)) {
+                        // Missed intersection collision crash
+                        endGame();
+                    }
+                }
+
+                // Recycle elements if they clip behind active camera clipping plane
+                if (obs.position.z > 2) {
+                    obs.position.z = -100;
+                    let angle = Math.random() * Math.PI * 2;
+                    obs.position.x = Math.sin(angle) * (tunnelRadius - 0.4);
+                    obs.position.y = Math.cos(angle) * (tunnelRadius - 0.4);
+                }
+            });
+
+            renderer.render(scene, camera);
+        }
+
+        function endGame() {
+            isGameOver = true;
+            playSound('crash');
+            document.getElementById('final-score').innerText = "ZEN POINTS: " + score;
+            document.getElementById('game-over-screen').style.display = 'block';
+        }
+
+        function resetGame() {
+            score = 0;
+            speed = 0.22;
+            playerAngle = 0;
+            isGameOver = false;
+            document.getElementById('score-display').innerText = "SCORE: " + score;
+            document.getElementById('game-over-screen').style.display = 'none';
+            spawnObstacles();
+            animate();
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        window.onload = init;
+    </script>
+</body>
+</html>
